@@ -1,0 +1,102 @@
+name: CI
+
+# Melatih ulang model saat folder MLProject berubah (atau dijalankan manual),
+# menyimpan artefaknya ke repositori ini, lalu membangun dan mengirim image Docker.
+on:
+  push:
+    paths:
+      - "MLProject/**"
+      - "requirements.txt"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  IMAGE_NAME: telco-churn-model
+
+jobs:
+  train-and-publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run actions/checkout@v7
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12.7
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12.7"
+          cache: pip
+
+      - name: Check Env
+        run: |
+          python --version
+          pip --version
+          docker --version
+          ls MLProject
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Set MLflow Tracking URI
+        run: echo "MLFLOW_TRACKING_URI=file:${GITHUB_WORKSPACE}/mlruns" >> "$GITHUB_ENV"
+
+      - name: Run mlflow project
+        run: mlflow run MLProject --env-manager local --experiment-name "Telco Churn - CI"
+
+      - name: Get latest MLflow run_id
+        run: |
+          RUN_ID=$(python MLProject/get_run_id.py --tracking-uri "$MLFLOW_TRACKING_URI")
+          echo "RUN_ID=${RUN_ID}" >> "$GITHUB_ENV"
+          echo "Run terbaru: ${RUN_ID}"
+
+      - name: Install Python dependencies
+        run: pip install pytest
+
+      - name: Run tests
+        run: python -m pytest MLProject/tests -q
+
+      - name: Upload to GitHub
+        run: |
+          python MLProject/store_artifacts.py --tracking-uri "$MLFLOW_TRACKING_URI" --run-id "$RUN_ID" --dest artifacts
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add artifacts
+          if git diff --cached --quiet; then
+            echo "Tidak ada artefak baru untuk di-commit."
+          else
+            git commit -m "ci: store model artifacts for run ${RUN_ID}"
+            git pull --rebase origin "$GITHUB_REF_NAME"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+
+      - name: Build Docker Model
+        run: mlflow models build-docker -m "runs:/${RUN_ID}/model" -n "${IMAGE_NAME}"
+
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::Secrets DOCKERHUB_USERNAME dan DOCKERHUB_TOKEN belum diisi (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+
+      - name: Tag Docker Image
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          docker tag "${IMAGE_NAME}" "${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest"
+          docker tag "${IMAGE_NAME}" "${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${GITHUB_SHA::7}"
+
+      - name: Push Docker Image
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          docker push "${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest"
+          docker push "${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${GITHUB_SHA::7}"
