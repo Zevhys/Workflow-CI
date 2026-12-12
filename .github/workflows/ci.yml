@@ -73,10 +73,11 @@ jobs:
             git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
 
-      # --env-manager conda: pada MLflow 2.19.0 jalur default (virtualenv/pyenv) mengunduh get-pip.py terbaru
-      # ke Python 3.9 di image Ubuntu 20.04 dan gagal ("minimum supported Python version is 3.10").
+      # --env-manager local: MLflow 2.19.0 lalu memakai image dasar python:<versi>-slim (Python sama dengan model).
+      # Jalur default (virtualenv) dan conda memakai ubuntu:20.04 yang gagal: get-pip.py terbaru menolak Python 3.9
+      # dan Miniconda terbaru (Python 3.14) tidak punya wheel pyarrow untuk mlflow 2.19.0.
       - name: Build Docker Model
-        run: mlflow models build-docker -m "runs:/${RUN_ID}/model" -n "${IMAGE_NAME}" --env-manager conda
+        run: mlflow models build-docker -m "runs:/${RUN_ID}/model" -n "${IMAGE_NAME}" --env-manager local
 
       - name: Log in to Docker Hub
         env:
